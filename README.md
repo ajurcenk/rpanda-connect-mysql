@@ -259,30 +259,6 @@ docker exec -it mysql_cdc mysql -u root -p$MYSQL_ROOT_PASSWORD -e \
 
 > If you are connecting to an existing MySQL instance instead of the Docker setup, run `01_grants.sql` manually before starting the pipeline.
 
-### 5. Verify the seed data
-
-```bash
-source .env
-docker exec -it mysql_cdc mysql -u $MYSQL_USER -p$MYSQL_PASSWORD $MYSQL_DATABASE -e "SELECT * FROM orders;"
-```
-
-### 6. Run the pipeline
-
-```bash
-# Load env vars so the pipeline can interpolate ${MYSQL_USER} etc.
-set -a && source .env && set +a
-
-rpk connect run rpcn_cfg/mysql_orders_cdc_snapshot.yaml
-```
-
-> **Snapshot mode note:** This pipeline reads the current state of the `orders` table at startup and emits each existing row as a message with `@operation == "read"`. It does **not** stream ongoing changes (INSERTs, UPDATEs, DELETEs) made after the snapshot completes. Once all rows have been emitted the pipeline stops producing messages.
->
-> To re-run the snapshot, clear the checkpoint cache first:
-> ```bash
-> rm -rf ./rpcn_mysql_checkpoints
-> ```
-
----
 
 ## Demo: Snapshot Mode
 
