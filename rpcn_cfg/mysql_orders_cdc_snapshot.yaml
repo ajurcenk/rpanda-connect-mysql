@@ -1,0 +1,70 @@
+# Redpanda Connect - MySQL CDC pipeline
+# Streams INSERT / UPDATE / DELETE changes from the `orders` table.
+#
+# MySQL prerequisites (run once on your MySQL server):
+#   SET GLOBAL binlog_format = 'ROW';
+#   SET GLOBAL binlog_row_image = 'FULL';
+#   GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO 'cdc_user'@'%';
+#
+# Run:
+#   rpk connect run rpcn_cfg/mysql_orders_cdc_snapshot.yaml
+
+# Cache keeps the binlog position so the pipeline can resume after a restart.
+cache_resources:
+  - label: checkpoint_store
+    file:
+      directory: ./rpcn_mysql_checkpoints
+
+input:
+  label: mysql_orders
+  mysql_cdc:
+    # Adjust host / port / credentials to match your environment.
+    dsn: ${MYSQL_USER}:${MYSQL_PASSWORD}@tcp(localhost:3306)/${MYSQL_DATABASE}?timeout=30s&readTimeout=30s&writeTimeout=30s
+
+    # Stream changes from the orders table only.
+    tables:
+      - orders
+
+    # Reference to the cache resource defined above.
+    checkpoint_cache: checkpoint_store
+    checkpoint_key: orders_binlog_pos
+
+    # Emit the current table state first, then stream live changes.
+    # Snapshot rows arrive with @operation == "read".
+    # Delete the checkpoint cache directory to re-run the snapshot:
+    #   rm -rf ./rpcn_mysql_checkpoints
+    stream_snapshot: true
+
+    snapshot_max_batch_size: 1000
+    # max_reconnect_attempts: 10
+    checkpoint_limit: 1024
+
+    batching:
+      # Flush every second or when 100 messages accumulate, whichever comes first.
+      period: 1s
+      count: 100
+
+# Each message produced by mysql_cdc carries these metadata fields:
+#   @operation  – "insert" | "update" | "delete" | "read" (snapshot rows)
+#   @table      – table name ("orders")
+#   @schema     – column schema (compatible with parquet_encode processor)
+
+pipeline:
+  processors:
+    # Restructure output into:
+    # {
+    #   "cdc_metadata": { "operation": "...", "table": "...", "binlog_position": "..." },
+    #   "orders":       { <row data> }
+    # }
+    - mapping: |
+        root.cdc_metadata.operation  = @operation
+        root.cdc_metadata.table = @table
+        root.cdc_metadata.binlog_position = @binlog_position | ""
+        # Dynamically add the table name to the ouput
+        root = root.merge({(@table): this})
+
+output:
+  # Prints all operations to stdout: "read" (snapshot), "insert", "update", "delete".
+  # Replace with your target sink (e.g. kafka, http_client, sql_raw) when ready.
+  stdout:
+    codec: lines
